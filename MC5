@@ -1,0 +1,1294 @@
+local remoteKey = "AG-YSORY-2026-MOD"
+
+local function requireValidKey()
+    local input = gg.prompt({"AG MOD key"}, {""}, {"text"})
+    local enteredKey = input and tostring(input[1] or "") or ""
+
+    if enteredKey ~= remoteKey then
+        gg.alert("Invalid key.")
+        os.exit()
+    end
+
+    gg.toast("Key verified successfully.")
+end
+
+requireValidKey()
+
+local json = {}
+function json.decode(str)
+    local t = {}
+    for k, v in str:gmatch('"%s*([^"]+)%s*":%s*"%s*([^"]+)%s*"') do
+        t[k] = v
+    end
+    return t
+end
+
+function json.encode(tbl)
+    local result = "{\n"
+    local count = 0
+    for k, v in pairs(tbl) do count = count + 1 end
+    local i = 0
+    for k, v in pairs(tbl) do
+        i = i + 1
+        local val
+        if type(v) == "table" then
+            val = json.encode(v)
+        elseif type(v) == "string" then
+            val = '"' .. v .. '"'
+        else
+            val = tostring(v)
+        end
+        result = result .. string.format('  "%s": %s', tostring(k), val)
+        if i < count then result = result .. "," end
+        result = result .. "\n"
+    end
+    result = result .. "}"
+    return result
+end
+
+local filePath = "/sdcard/Android/ag"
+
+local pkg = gg.getTargetInfo()
+local CURRENT_GAME_VERSION = pkg and pkg.versionName or "1.0.0"
+
+function fileExists(path)
+    local f = io.open(path, "r")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
+
+function readAll(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local content = f:read("*all")
+    f:close()
+    return content
+end
+
+function writeAll(path, content)
+    local f = io.open(path, "w")
+    if f then
+        f:write(content)
+        f:close()
+    end
+end
+
+function getVersionFromJson(content)
+    if not content then return "" end
+    return content:match('"version"%s*:%s*"([^"]+)"') or ""
+end
+
+function getAllBases()
+    local r = gg.getRangesList("libMC5.so")
+    if #r > 0 then return r end
+    r = gg.getRangesList("split_config.arm64_v8a.apk")
+    if #r > 0 then return r end
+end
+
+function getOffsetOnly(addr)
+    local r = getAllBases()
+    if not r or #r == 0 then return nil end
+
+    local validOffsets = {}
+    for _, v in ipairs(r) do
+        if v.state == "Xa" then
+            local offset = addr - v.start
+            local hex = string.format("%X", offset)
+            if #hex <= 7 then
+                table.insert(validOffsets, { hex = hex })
+            end
+        end
+    end
+
+    if #validOffsets == 0 then return nil end
+
+    local selected = nil
+    for _, item in ipairs(validOffsets) do
+        if item.hex:upper():find("^15D") then
+            selected = item
+            break
+        end
+    end
+
+    if not selected then
+        selected = validOffsets[1]
+    end
+
+    return tonumber("0x" .. selected.hex)
+end
+
+local loadedOffsets = {}
+
+function Detector()
+    gg.toast("Scanning offsets. Please wait...")
+    gg.setRanges(gg.REGION_CODE_APP)
+
+    local resultsTable = {
+        version = CURRENT_GAME_VERSION,
+        offsets = {}
+    }
+
+    local searches = {
+        {name = "Wallshot", val = "-0.0001", type = gg.TYPE_FLOAT, ref = -0.0001},
+        {name = "MULTI KILL", val = "17.25;0:5", type = gg.TYPE_FLOAT, ref = "0"},
+        {name = "SPEED PLAYER", val = "0.27777779102;70:5", type = gg.TYPE_FLOAT, ref = 0.27777779102},
+        {name = "BLACK MAP", val = "2304;2305:5", type = gg.TYPE_DWORD, ref = "2304"},
+        {name = "GRANAT & FAST RELOAD", val = "0.000025;-34:5", type = gg.TYPE_FLOAT, ref = "-34"},
+        {name = "Radar", val = "3.19762325287F;0,0F:5", type = gg.TYPE_FLOAT, ref = "0"},
+        {name = "NO RECOIL", val = "-0.00999999978F;-99.5F:5", type = gg.TYPE_FLOAT, ref = "-0.00999999978F"},
+        {name = "JUMP", val = "0.00400000019F;60000:5", type = gg.TYPE_FLOAT, ref = "0.0040000001"},
+        {name = "WALL JUMP", val = "0.10000000149F;-0.10000000149F:5", type = gg.TYPE_FLOAT, ref = "0.10000000149"},
+        {name = "HIDE BUTTON", val = "1.01462626457F;1.79366203e-43F:5", type = gg.TYPE_FLOAT, ref = "1.01462626457"}
+    }
+
+    for _, s in ipairs(searches) do
+        gg.searchNumber(s.val, s.type)
+        gg.refineNumber(s.ref, s.type)
+        local r = gg.getResults(1)
+        if r[1] then
+            local offsetVal = getOffsetOnly(r[1].address)
+            if offsetVal then
+                resultsTable.offsets[s.name] = string.format("0x%X", offsetVal)
+                loadedOffsets[s.name] = offsetVal
+            else
+                resultsTable.offsets[s.name] = "Not found"
+            end
+        else
+            resultsTable.offsets[s.name] = "Not found"
+        end
+        gg.clearResults()
+    end
+
+    local encodedJson = json.encode(resultsTable)
+    writeAll(filePath, encodedJson)
+    gg.alert("Offsets and version (" .. CURRENT_GAME_VERSION .. ") were saved successfully to the 'ag' file.")
+end
+
+if not fileExists(filePath) then
+    Detector()
+else
+    local content = readAll(filePath)
+    local savedVersion = getVersionFromJson(content)
+    
+    if savedVersion == CURRENT_GAME_VERSION then
+        gg.toast("Version is current. Loading from file...")
+        for k, v in content.gmatch(content, '"([^"]+)":%s*"([^"]+)"') do
+            if k ~= "version" then
+                loadedOffsets[k] = tonumber(v)
+            end
+        end
+    else
+        Detector()
+    end
+end
+
+function AG_MEMORY(o, e, t)
+    if not o then return end
+    local r = getAllBases()
+    if not r then return end
+    local a = {}
+    local b = {}
+    for _, v in ipairs(r) do
+        if v.state == "Xa" then
+            local x = v.start + o
+            if x < v["end"] then
+                a[#a + 1] = { address = x, flags = t }
+                b[#b + 1] = { address = x, flags = t, value = e }
+            end
+        end
+    end
+    gg.loadResults(a)
+    gg.setValues(b)
+    gg.clearResults()
+end
+
+gg.setVisible(false)
+local serviceMain = import("android.ext.MainService")
+local hotPoint = serviceMain.instance.hotPoint
+hotPoint.hide()
+	gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+				
+function mainAP(Table, func, tabTitle)
+	local list = {}
+	for k, v in pairs(Table) do
+		table.insert(list, {
+			["title"] = v[1], 
+			["subTitle"] = v[2], 
+			["main"] = function(item)
+				v[3](item, v[4], v[5])
+			end
+		})
+	end
+	local list = gg.viewList(list, func)
+	window = gg.mainTabs(tabTitle, list.getView(), false, window)
+	if window then
+		window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		window.setTitle("👑DEVOLPER AG👑")
+		window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+	end
+	return {["this"] = list, ["window"] = window}
+end
+
+function openYouTubeTab()
+	local view = gg.viewWeb("https://youtube.com/@azegamer_real?si=_2y9SaaVlAj7betP")
+	window = gg.mainTabs("AZEGAMER YOUTUBE", view, false, window)
+	if window then
+		window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		window.setTitle("👑DEVOLPER AG👑")
+		window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+	end
+end
+
+-- Tablar yeniden açıldığında switch durumlarını korur.
+local persistentSwitchState = {}
+
+function openMainTab()
+	menuTable = mainAP({
+		{
+			"PLAYER MENU", 
+			"azegamer", 
+			openSecondTab
+		},
+		{
+			"WEAPON MENU", 
+			"azegamer", 
+			openThirdTab
+		},
+			{
+				"UNLOCK ALL GUN", 
+			"azegamer", 
+			openUnlockGunTab
+		},
+			{
+				"PEACHY MODE", 
+				"azegamer", 
+				openPeachyTab
+			},
+			{
+				"AZEGAMER YOUTUBE",
+				"Open the official YouTube channel",
+				openYouTubeTab
+			},
+				{
+				"ABOUT", 
+			"azegamer", 
+			openAboutTab
+		}
+	}, tol, "MAİN MENU")
+	window = menuTable.window
+end
+
+-- 2. Tab (PLAYER MENU)
+function openSecondTab()
+	local secondTable = {
+		{
+			"BLOCK ADS", 
+			function(isCheck)
+				if isCheck then
+					gg.clearResults()
+					gg.searchNumber("hFFFFFFFF1A0000000000000000000000040000001A000000", gg.TYPE_BYTE, false, gg.SIGN_EQUAL, 0, -1, 0)
+					gg.refineNumber("4", gg.TYPE_BYTE, false, gg.SIGN_EQUAL, 0, -1, 0)
+					local revert = gg.getResults(1000, nil, nil, nil, nil, nil, nil, nil, nil)
+					gg.editAll("0", gg.TYPE_BYTE)
+					gg.clearResults()
+					gg.toast("BLOCK ADS ON")
+				else
+					gg.toast("BLOCK ADS OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"Aimbot", 
+			function(isCheck)
+				if isCheck then
+					gg.clearResults()
+					local r = getAllBases()
+					if r and r[1] then
+					gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+					
+						gg.searchNumber("4297514908433095066", gg.TYPE_QWORD)
+						local t = gg.getResults(gg.getResultsCount())
+						if #t == 0 then
+							gg.alert("OPEN MATCH AND TRY AGAIN!")
+						else
+							local edit = {}
+							for _, v in ipairs(t) do
+								edit[#edit + 1] = { address = v.address + 4, flags = gg.TYPE_FLOAT, value = 9999 }
+							end
+							gg.setValues(edit)
+							gg.toast("Aimbot ON")
+						end
+					end
+					gg.clearResults()
+				else
+					gg.toast("Aimbot OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"WALLSHOT", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["Wallshot"], 9999, gg.TYPE_FLOAT)
+					gg.toast("WALLSHOT ON")
+				else
+					AG_MEMORY(loadedOffsets["Wallshot"], -0.0001, gg.TYPE_FLOAT)
+					gg.toast("WALLSHOT OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"MULTI KILL", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["MULTI KILL"], 99999, gg.TYPE_FLOAT)
+					gg.toast("MULTI KILL ON")
+				else
+					AG_MEMORY(loadedOffsets["MULTI KILL"], 0, gg.TYPE_FLOAT)
+					gg.toast("MULTI KILL OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"SPEED PLAYER", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["SPEED PLAYER"], 0.34, gg.TYPE_FLOAT)
+					gg.toast("SPEED PLAYER ON")
+				else
+					AG_MEMORY(loadedOffsets["SPEED PLAYER"], 0.27777779102, gg.TYPE_FLOAT)
+					gg.toast("SPEED PLAYER OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"BLACK MAP", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["BLACK MAP"], 0, gg.TYPE_DWORD)
+					gg.toast("BLACK MAP ON")
+				else
+					AG_MEMORY(loadedOffsets["BLACK MAP"], 2304, gg.TYPE_DWORD)
+					gg.toast("BLACK MAP OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"GRANAT & FAST RELOAD", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["GRANAT & FAST RELOAD"], -33.5, gg.TYPE_FLOAT)
+					gg.toast("GRANAT & FAST RELOAD ON")
+				else
+					AG_MEMORY(loadedOffsets["GRANAT & FAST RELOAD"], -34, gg.TYPE_FLOAT)
+					gg.toast("GRANAT & FAST RELOAD OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"Radar", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["Radar"], 999999, gg.TYPE_FLOAT)
+					gg.toast("Radar ON")
+				else
+					AG_MEMORY(loadedOffsets["Radar"], 0, gg.TYPE_FLOAT)
+					gg.toast("Radar OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"NO RECOIL", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["NO RECOIL"], 0, gg.TYPE_FLOAT)
+					gg.toast("NO RECOIL ON")
+				else
+					AG_MEMORY(loadedOffsets["NO RECOIL"], -0.00999999978, gg.TYPE_FLOAT)
+					gg.toast("NO RECOIL OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"JUMP", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["JUMP"], 2.6, gg.TYPE_FLOAT)
+					gg.toast("JUMP ON")
+				else
+					AG_MEMORY(loadedOffsets["JUMP"], 0.00400000019, gg.TYPE_FLOAT)
+					gg.toast("JUMP OFF")
+				end
+			end, 
+			false
+		},
+		{
+			"WALL JUMP", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["WALL JUMP"], 9999, gg.TYPE_FLOAT)
+					gg.toast("WALL JUMP ON")
+				else
+					AG_MEMORY(loadedOffsets["WALL JUMP"], 0.10000000149, gg.TYPE_FLOAT)
+					gg.toast("WALL JUMP OFF")
+				end
+			end, 
+			false
+		},
+			{
+				"HIDE BUTTON", 
+			function(isCheck)
+				if isCheck then
+					AG_MEMORY(loadedOffsets["HIDE BUTTON"], 500, gg.TYPE_FLOAT)
+					gg.toast("HIDE BUTTON ON")
+				else
+					AG_MEMORY(loadedOffsets["HIDE BUTTON"], 1.01462626457, gg.TYPE_FLOAT)
+					gg.toast("HIDE BUTTON OFF")
+					end
+				end, 
+				false
+			},
+			{
+				"SIXTH SENSE",
+				function(isCheck)
+					if not isCheck then
+						local saved = {}
+						for _, item in ipairs(gg.getListItems()) do
+							if item.name == "ag - sixth sense" then
+								item.freeze = false
+								table.insert(saved, item)
+							end
+						end
+						if #saved > 0 then gg.addListItems(saved) end
+						gg.toast("SIXTH SENSE OFF")
+						return
+					end
+					gg.clearResults()
+					gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+					gg.searchNumber("4794644754397790208", gg.TYPE_QWORD)
+					local results = gg.getResults(gg.getResultsCount())
+					if #results == 0 then
+						gg.clearResults()
+						gg.alert("SIXTH SENSE: No results were found.")
+						return
+					end
+					local offsets = {-792, -816, -840, -864, -888}
+					local edit = {}
+					for _, item in ipairs(results) do
+						for _, offset in ipairs(offsets) do
+							table.insert(edit, {
+								address = item.address + offset,
+								flags = gg.TYPE_FLOAT,
+								name = "ag - sixth sense",
+								value = "99999999999999999999",
+								freeze = true
+							})
+						end
+					end
+					gg.addListItems(edit)
+					gg.setValues(edit)
+					gg.clearResults()
+					gg.toast("SIXTH SENSE ON")
+				end,
+				false
+			}
+	}
+	
+	local list = {}
+	for k, v in pairs(secondTable) do
+		local checked = persistentSwitchState[v[1]]
+		if checked == nil then checked = v[3] end
+		table.insert(list, {
+			["title"] = v[1],
+			["func"] = function(isCheck)
+				persistentSwitchState[v[1]] = isCheck == true
+				v[2](isCheck)
+			end,
+			["isCheck"] = checked,
+			["icon"] = "https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png"
+		})
+	end
+	
+	local swit = gg.viewSwitch(list)
+	window = gg.mainTabs("PLAYER", swit, false, window)
+	if window then
+		window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		window.setTitle("👑DEVOLPER AG👑")
+		window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+	end
+end
+
+		-- UNLOCK ALL GUN ve PEACHY MODE için kaynak scriptteki durumlar.
+	local unlockedWeaponAddresses = {}
+	local unlockOriginalItems = {}
+	local peachyState = {
+		speedAmmo = false,
+		noReload = false,
+		unlimitedAmmo = false,
+		speedPlayer = false
+	}
+	local function setAgTabTitle(tab, title)
+		if tab then
+			tab.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+			tab.setTitle("👑DEVOLPER AG👑")
+			tab.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		end
+	end
+
+	local function peachyEdit(searchValue, offset, editValue)
+		gg.clearResults()
+		gg.searchNumber(searchValue, gg.TYPE_QWORD)
+		local results = gg.getResults(gg.getResultsCount())
+		if #results == 0 then
+			gg.alert("Peachy: Required QWORD address was not found.")
+			gg.clearResults()
+			return false
+		end
+		local edits = {}
+		for _, item in ipairs(results) do
+			table.insert(edits, {address = item.address + offset, flags = gg.TYPE_DWORD, value = editValue, freeze = true})
+			table.insert(edits, {address = item.address + 4, flags = gg.TYPE_DWORD, value = editValue, freeze = true})
+		end
+		gg.setValues(edits)
+		gg.addListItems(edits)
+		gg.clearResults()
+		gg.toast("Peachy operation completed successfully.")
+		return true
+	end
+
+	local function openPeachyMalestromView()
+		local view = gg.viewPrompt(
+			{"SPEED AMMO", "NO RELOAD", "UNLIMITED AMMO", "SPEED PLAYER"},
+			{peachyState.speedAmmo, peachyState.noReload, peachyState.unlimitedAmmo, peachyState.speedPlayer},
+			{"checkbox", "checkbox", "checkbox", "checkbox"},
+			function(values)
+				if not values then return end
+				peachyState.speedAmmo = values[1] == true
+				peachyState.noReload = values[2] == true
+				peachyState.unlimitedAmmo = values[3] == true
+				peachyState.speedPlayer = values[4] == true
+				gg.clearResults()
+				gg.searchNumber("5243071500883035136", gg.TYPE_QWORD)
+				local results = gg.getResults(gg.getResultsCount())
+				if #results == 0 then
+					gg.alert("Peachy: Required address was not found.")
+					gg.clearResults()
+					return
+				end
+				local ms = results[1].address
+				local edits = {}
+				if values[1] then table.insert(edits, {address = ms - 244, flags = gg.TYPE_FLOAT, value = 99999999, freeze = true}) end
+				if values[2] then table.insert(edits, {address = ms - 48, flags = gg.TYPE_FLOAT, value = 9999, freeze = true}) end
+				if values[3] then table.insert(edits, {address = ms - 44, flags = gg.TYPE_FLOAT, value = 99999999999999999, freeze = true}) end
+				if values[4] then table.insert(edits, {address = ms - 108, flags = gg.TYPE_FLOAT, value = -140, freeze = true}) end
+				if #edits > 0 then gg.addListItems(edits); gg.setValues(edits) end
+				gg.clearResults()
+				gg.toast("Malestrom settings applied successfully.")
+			end
+		)
+		local tab = gg.mainTabs("PEACHY MALESTROM", view, false, window)
+		setAgTabTitle(tab, "PEACHY MALESTROM")
+	end
+
+	function openPeachyTab()
+		local items = {
+			{"MALESTROM -> SPECTRA", "Peachy weapon conversion", function() peachyEdit("283468102381", 8, -821817312) end},
+			{"FREEZE PISTOL", "Peachy pistol conversion", function() peachyEdit("-7349855831451500508", 8, -1981808624) end},
+			{"MALESTROM MOD", "Speed ammo / reload / ammo / player", function() openPeachyMalestromView() end}
+		}
+		mainAP(items, nil, "PEACHY MODE")
+	end
+
+		local function unlockAllGuns()
+			gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+				
+			gg.clearResults()
+			gg.searchNumber("16711807;65407:5", gg.TYPE_DWORD)
+			gg.refineNumber("16711807", gg.TYPE_DWORD)
+			local results = gg.getResults(100000)
+			if #results == 0 then
+				gg.alert("Unlock: The initial match was not found.")
+				return false
+			end
+			unlockOriginalItems = {}
+			for _, item in ipairs(results) do
+				table.insert(unlockOriginalItems, {address = item.address + 12, flags = gg.TYPE_DWORD})
+			end
+			unlockOriginalItems = gg.getValues(unlockOriginalItems)
+			gg.clearResults()
+
+			local granatOffset = loadedOffsets["GRANAT & FAST RELOAD"]
+			if not granatOffset then
+				gg.alert("GRANAT & FAST RELOAD Required offset was not found.")
+				return false
+			end
+			AG_MEMORY(granatOffset, -33.6, gg.TYPE_FLOAT)
+			gg.alert("All Guns Unlock completed. Select a weapon and use EQUIP.")
+			return true
+		end
+
+		local function equipUnlockedGuns()
+			local granatOffset = loadedOffsets["GRANAT & FAST RELOAD"]
+			if not granatOffset then
+				gg.alert("GRANAT & FAST RELOAD Required offset was not found.")
+				return
+			end
+			AG_MEMORY(granatOffset, -34, gg.TYPE_FLOAT)
+
+			if #unlockOriginalItems == 0 then
+				gg.alert("Please run All Guns Unlock first.")
+				return
+			end
+
+			local current = gg.getValues(unlockOriginalItems)
+			local freezeList, removeList = {}, {}
+			for index, original in ipairs(unlockOriginalItems) do
+				local value = current[index] and tonumber(current[index].value)
+				if value and value ~= tonumber(original.value)
+				and value >= -2147483648 and value <= 0
+				and value ~= -1 and value ~= 0
+				and #freezeList < 5 then
+					table.insert(freezeList, {
+						address = original.address,
+						flags = gg.TYPE_DWORD,
+						value = value,
+						freeze = true,
+						name = "ag - equip"
+					})
+				else
+					table.insert(removeList, {address = original.address, flags = gg.TYPE_DWORD})
+				end
+			end
+
+			if #removeList > 0 then gg.removeListItems(removeList) end
+			if #freezeList > 0 then
+				gg.addListItems(freezeList)
+				gg.setValues(freezeList)
+				gg.alert("EQUIP completed. The first five modified DWORD addresses were frozen.")
+			else
+				gg.alert("No modified DWORD address was found.")
+			end
+			unlockOriginalItems = {}
+		end
+
+	function openUnlockGunTab()
+		mainAP({
+			{"UNLOCK ALL GUN", "Unlock all available weapons", function() unlockAllGuns() end},
+			{"EQUIP WEAPON", "Equip the selected weapon", function() equipUnlockedGuns() end}
+		}, nil, "UNLOCK GUNS")
+	end
+
+	-- 3. Tab (WEAPON / OPP 70% GUN)
+	local oppGunOriginalValues = {}
+	local oppNoReload = false
+		local oppAddAmmo = false
+		local oppSpeedMode = 0
+		local oppGunReady = false
+		local oppGunMinimum = 10
+		local oppLastMaintenance = 0
+		local oppState = {
+			noReload = false,
+			addAmmo = false,
+			speedMode = 0
+		}
+		local spectraMode = false
+		local spectraAddAmmo = false
+		local spectraNoReload = false
+		local spectraSpeedAmmo = false
+		local spectraSpeedPlayer = false
+		local spectraScanned = false
+
+		local function getSpectraItems(name)
+			local result = {}
+			for _, item in ipairs(gg.getListItems()) do
+				if item.name == name then table.insert(result, item) end
+			end
+			return result
+		end
+
+		local function scanSpectraFeatures()
+			gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+			gg.clearResults()
+			gg.searchNumber("-1596977136", gg.TYPE_DWORD)
+			local results = gg.getResults(gg.getResultsCount())
+			local keep = {}
+			for _, item in ipairs(results) do
+				local check = gg.getValues({{address = item.address - 4, flags = gg.TYPE_DWORD}})
+				if check[1] and tonumber(check[1].value) == -16777089 then
+					table.insert(keep, item)
+				end
+			end
+			gg.clearResults()
+			if #keep == 0 then
+				gg.alert("SPECTRA: A suitable base address was not found.")
+				return false
+			end
+
+			local oldMal = getSpectraItems("ag - spectra")
+			if #oldMal > 0 then gg.removeListItems(oldMal) end
+			local mal = (#keep > 1) and keep[2] or keep[1]
+			gg.addListItems({{address = mal.address, flags = gg.TYPE_DWORD, name = "ag - spectra", value = -1599074288, freeze = false}})
+
+			gg.clearResults()
+			-- AG_mc5 ile aynı ana bölgeler; manuel GG aramasındaki sonuçları
+			-- yakalamak için gerekirse anonim/heap bölgelerine de genişletilir.
+			gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+			gg.searchNumber("9953", gg.TYPE_FLOAT)
+			local ammoCount = gg.getResultsCount()
+			if ammoCount == 0 then
+				gg.clearResults()
+				gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER | gg.REGION_ANONYMOUS | gg.REGION_C_HEAP)
+				gg.searchNumber("9953F", gg.TYPE_FLOAT)
+				ammoCount = gg.getResultsCount()
+			end
+			local ammoResults = gg.getResults(ammoCount)
+			local ammoBase = {}
+			for _, item in ipairs(ammoResults) do
+				local check = gg.getValues({
+					{address = item.address - 44, flags = gg.TYPE_FLOAT},
+					{address = item.address - 48, flags = gg.TYPE_FLOAT},
+					{address = item.address - 108, flags = gg.TYPE_FLOAT}
+				})
+				if check[1] and check[2] and check[3]
+				and tonumber(check[1].value) == 64
+				and tonumber(check[2].value) == 35
+				and tonumber(check[3].value) == 59 then
+					table.insert(ammoBase, item.address)
+				end
+			end
+			gg.clearResults()
+			if #ammoBase == 0 then
+				-- Bazı sürümlerde 9953 adresi mevcut olur fakat üç komşu değer
+				-- oyun durumuna göre değişir. Manuel GG aramasındaki adresleri
+				-- kaybetmemek için ham sonuçları kontrollü fallback olarak kullan.
+				for index, item in ipairs(ammoResults) do
+					if index > 1000 then break end
+					table.insert(ammoBase, item.address)
+				end
+				if #ammoBase == 0 then
+					gg.alert("SPECTRA: The 9953 address was not found.")
+					return false
+				end
+			end
+
+			local names = {"ag - ammo", "ag - reload", "ag - speed", "ag - sp_ammo"}
+			for _, name in ipairs(names) do
+				local old = getSpectraItems(name)
+				if #old > 0 then gg.removeListItems(old) end
+			end
+			local save = {}
+			for _, base in ipairs(ammoBase) do
+				table.insert(save, {address = base - 44, flags = gg.TYPE_FLOAT, name = "ag - ammo", value = 64, freeze = false})
+				table.insert(save, {address = base - 48, flags = gg.TYPE_FLOAT, name = "ag - reload", value = 35, freeze = false})
+				table.insert(save, {address = base - 108, flags = gg.TYPE_FLOAT, name = "ag - speed", value = 59, freeze = false})
+				table.insert(save, {address = base - 244, flags = gg.TYPE_FLOAT, name = "ag - sp_ammo", value = 34.8, freeze = false})
+			end
+			gg.addListItems(save)
+			spectraScanned = true
+			gg.toast("SCAN SPECTRA completed. The feature switches are now available.")
+			return true
+		end
+
+		local function applySpectraSwitch(name, enabled, onValue, offValue)
+			if not spectraScanned then
+				gg.alert("Please run SCAN SPECTRA first.")
+				return false
+			end
+			local items = getSpectraItems(name)
+			if #items == 0 then return false end
+			for _, item in ipairs(items) do
+				item.flags = gg.TYPE_FLOAT
+				item.value = enabled and onValue or offValue
+				item.freeze = enabled
+			end
+			gg.addListItems(items)
+			return true
+		end
+
+		local function applySpectraMode()
+			if not spectraScanned then
+				gg.alert("Please run SCAN SPECTRA first.")
+				spectraMode = false
+				return
+			end
+			local items = getSpectraItems("ag - spectra")
+			for _, item in ipairs(items) do
+				item.flags = gg.TYPE_DWORD
+				item.value = spectraMode and -821817312 or -1599074288
+				item.freeze = spectraMode
+			end
+			gg.addListItems(items)
+		end
+
+			local function openSpectraView()
+				local function makeSwitch(title, getter, setter, action)
+					return {
+						["title"] = title,
+						["func"] = function(isCheck)
+							if not spectraScanned then
+								if isCheck then gg.alert("Please run SCAN SPECTRA first.") end
+								return
+							end
+							setter(isCheck == true)
+							action(isCheck == true)
+						end,
+						["isCheck"] = getter(),
+						["icon"] = "https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png"
+					}
+				end
+				local switches = {
+				makeSwitch("SPECTRA MODE", function() return spectraMode end, function(v) spectraMode = v end, function() applySpectraMode() end),
+				makeSwitch("ADD AMMO", function() return spectraAddAmmo end, function(v) spectraAddAmmo = v end, function(v) applySpectraSwitch("ag - ammo", v, 99999999999999, 64) end),
+				makeSwitch("NO RELOAD", function() return spectraNoReload end, function(v) spectraNoReload = v end, function(v) applySpectraSwitch("ag - reload", v, 999, 35) end),
+				makeSwitch("SPEED AMMO", function() return spectraSpeedAmmo end, function(v) spectraSpeedAmmo = v end, function(v) applySpectraSwitch("ag - sp_ammo", v, 9999999999, 34.8) end),
+				makeSwitch("SPEED PLAYER", function() return spectraSpeedPlayer end, function(v) spectraSpeedPlayer = v end, function(v) applySpectraSwitch("ag - speed", v, -136, 59) end)
+			}
+			local view = gg.viewSwitch(switches)
+			window = gg.mainTabs("SPECTRA MODE", view, false, window)
+			if window then
+				window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+				window.setTitle("👑DEVOLPER AG👑")
+				window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+			end
+			end
+
+			local function prepareAndOpenSpectra()
+				if not spectraScanned then
+					if #getSpectraItems("ag - spectra") > 0
+					and #getSpectraItems("ag - ammo") > 0
+					and #getSpectraItems("ag - reload") > 0
+					and #getSpectraItems("ag - speed") > 0
+					and #getSpectraItems("ag - sp_ammo") > 0 then
+						spectraScanned = true
+					else
+						if not scanSpectraFeatures() then return end
+					end
+				end
+				openSpectraView()
+			end
+
+			local specialWeaponStates = {}
+			local specialWeaponOriginals = {}
+
+			local function getSpecialWeaponItems(name)
+				local result = {}
+				for _, item in ipairs(gg.getListItems()) do
+					if item.name == name then table.insert(result, item) end
+				end
+				return result
+			end
+
+			local function scanSpecialWeapon(name, qword)
+				local saved = getSpecialWeaponItems(name)
+				if #saved > 0 then return true end
+
+				gg.clearResults()
+				gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER)
+				gg.searchNumber(tostring(qword), gg.TYPE_QWORD)
+				local resultCount = gg.getResultsCount()
+				if resultCount == 0 then
+					gg.clearResults()
+					gg.setRanges(gg.REGION_C_ALLOC | gg.REGION_OTHER | gg.REGION_ANONYMOUS | gg.REGION_C_HEAP)
+					gg.searchNumber(tostring(qword), gg.TYPE_QWORD)
+					resultCount = gg.getResultsCount()
+				end
+				local results = gg.getResults(resultCount)
+				if #results == 0 then
+					gg.clearResults()
+					gg.alert(name .. ": The required QWORD address was not found.")
+					return false
+				end
+
+				local save = {}
+				local seen = {}
+				for _, item in ipairs(results) do
+					local address = item.address - 56
+					if not seen[address] then
+						seen[address] = true
+						table.insert(save, {
+							address = address,
+							flags = gg.TYPE_FLOAT,
+							name = name,
+							freeze = false
+						})
+					end
+				end
+				gg.addListItems(save)
+				gg.clearResults()
+				return #save > 0
+			end
+
+			local function readSpecialWeaponOriginals(name)
+			if specialWeaponOriginals[name] then return end
+			specialWeaponOriginals[name] = {}
+			local reads = {}
+			for _, item in ipairs(getSpecialWeaponItems(name)) do
+				for _, offset in ipairs({0, 4, -196, -84}) do
+					table.insert(reads, {address = item.address + offset, flags = gg.TYPE_FLOAT})
+				end
+			end
+			for _, value in ipairs(gg.getValues(reads)) do
+				specialWeaponOriginals[name][value.address] = tonumber(value.value) or 0
+			end
+		end
+
+		local function applySpecialWeapon(name, profile, values)
+			local items = getSpecialWeaponItems(name)
+			if #items == 0 then return end
+			readSpecialWeaponOriginals(name)
+			local originals = specialWeaponOriginals[name]
+			local edits = {}
+			local noReload = values[1] == true
+			local addAmmo = values[2] == true
+			local fastShot = values[3] == true
+			local crosshair = values[4] == true
+			for _, item in ipairs(items) do
+				local base = item.address
+				table.insert(edits, {address = base, flags = gg.TYPE_FLOAT, value = noReload and 99 or originals[base]})
+				local ammo = addAmmo and profile.ammo or originals[base + 4]
+				table.insert(edits, {address = base + 4, flags = gg.TYPE_FLOAT, value = ammo, freeze = addAmmo})
+				table.insert(edits, {address = base - 196, flags = gg.TYPE_FLOAT, value = fastShot and 36 or originals[base - 196]})
+				table.insert(edits, {address = base - 84, flags = gg.TYPE_FLOAT, value = crosshair and profile.crosshair or originals[base - 84]})
+			end
+			gg.setValues(edits)
+			gg.addListItems(edits)
+		end
+
+		local function openSpecialWeaponView(name, profile)
+			local state = specialWeaponStates[name] or {false, false, false, false}
+			local view = gg.viewPrompt(
+				{"NO RELOAD", "ADD AMMO", "FAST SHOT", "CROSSHAIR"},
+				{state[1], state[2], state[3], state[4]},
+				{"checkbox", "checkbox", "checkbox", "checkbox"},
+				function(values)
+					if not values then return end
+					specialWeaponStates[name] = values
+					applySpecialWeapon(name, profile, values)
+				end
+			)
+			window = gg.mainTabs(name, view, false, window)
+			if window then
+				window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+				window.setTitle("👑DEVOLPER AG👑")
+				window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+			end
+		end
+
+		local specialWeapons = {
+			{"BLODY WHISPERER", 5242571772892634272, 104, 30},
+			{"NORMAL WHISPERER", 5227502416275766432, 104, 30},
+			{"GOLDEN GRINDER", 5243053084107806368, 104, 28},
+			{"NORMAL GRINDER", 5227501591642045504, 104, 28},
+			{"LAVA GRINDER", 5241618633750084160, 104, 28},
+			{"FOREST GRINDER", 5242533564863560160, 104, 28}
+		}
+
+		local function openSpecialWeapon(name, qword, ammo, crosshair)
+			if #getSpecialWeaponItems(name) == 0 then
+				if not scanSpecialWeapon(name, qword) then return end
+			end
+			openSpecialWeaponView(name, {ammo = ammo, crosshair = crosshair})
+		end
+
+	local function getOppGunItems()
+		local result = {}
+		for _, item in ipairs(gg.getListItems()) do
+			if item.name == "ag - gun" then
+				table.insert(result, item)
+			end
+		end
+		return result
+	end
+
+		local function scanOppGunAddresses(silent)
+		gg.clearResults()
+
+		gg.searchNumber(4715852616171520, gg.TYPE_QWORD)
+		local firstCheck = gg.getResults(250000)
+		if #firstCheck == 0 then
+			gg.clearResults()
+				if not silent then gg.alert("OPP: Main QWORD value not found!") end
+			return false
+		end
+		gg.clearResults()
+
+		gg.searchNumber(4758053007425011712, gg.TYPE_QWORD)
+		local ag = gg.getResults(250000)
+		if #ag == 0 then
+			gg.clearResults()
+				if not silent then gg.alert("OPP: Second QWORD value not found!") end
+			return false
+		end
+
+		local firstOffset = {}
+		local secondOffset = {}
+		for index, value in ipairs(ag) do
+			firstOffset[index] = {address = value.address + 4, flags = gg.TYPE_QWORD}
+			secondOffset[index] = {address = value.address + 24, flags = gg.TYPE_QWORD}
+		end
+
+		firstOffset = gg.getValues(firstOffset)
+		secondOffset = gg.getValues(secondOffset)
+		local finalResults = {}
+		for index, value in ipairs(firstOffset) do
+			if value.value == 4758053007424749568
+			and secondOffset[index]
+			and secondOffset[index].value == 4758053007424749568 then
+				table.insert(finalResults, {
+					address = value.address + 180,
+					flags = gg.TYPE_FLOAT
+				})
+			end
+		end
+
+		if #finalResults == 0 then
+			gg.clearResults()
+				if not silent then gg.alert("OPP: Required weapon addresses were not found!") end
+			return false
+		end
+
+		local originalsToRead = {}
+		for _, item in ipairs(finalResults) do
+			table.insert(originalsToRead, {address = item.address, flags = gg.TYPE_FLOAT})
+			table.insert(originalsToRead, {address = item.address + 4, flags = gg.TYPE_FLOAT})
+			table.insert(originalsToRead, {address = item.address - 196, flags = gg.TYPE_FLOAT})
+		end
+
+			for _, value in ipairs(gg.getValues(originalsToRead)) do
+				if oppGunOriginalValues[value.address] == nil then
+					oppGunOriginalValues[value.address] = tonumber(value.value) or 0
+				end
+			end
+
+			local existing = {}
+			for _, item in ipairs(getOppGunItems()) do existing[item.address] = true end
+			local newResults = {}
+			for _, item in ipairs(finalResults) do
+				if not existing[item.address] then
+					item.name = "ag - gun"
+					table.insert(newResults, item)
+				end
+			end
+			if #newResults > 0 then gg.addListItems(newResults) end
+		gg.clearResults()
+		return true
+	end
+
+	local function ensureOppGunAddresses()
+		local saved = getOppGunItems()
+		if #saved < oppGunMinimum then
+			gg.toast("OPP Saved addresses were not found. Scanning weapon addresses...")
+			if not scanOppGunAddresses() then
+				oppGunReady = false
+				return false
+			end
+			saved = getOppGunItems()
+		end
+
+		local valuesToRead = {}
+		for _, item in ipairs(saved) do
+			table.insert(valuesToRead, {address = item.address, flags = gg.TYPE_FLOAT})
+			table.insert(valuesToRead, {address = item.address + 4, flags = gg.TYPE_FLOAT})
+			table.insert(valuesToRead, {address = item.address - 196, flags = gg.TYPE_FLOAT})
+		end
+		for _, value in ipairs(gg.getValues(valuesToRead)) do
+			if oppGunOriginalValues[value.address] == nil then
+				oppGunOriginalValues[value.address] = tonumber(value.value) or 0
+			end
+		end
+
+		-- Kayıtlı liste için taramayı tetikleme eşiği 10'dur;
+		-- fakat tarama sonrasında bulunan tek bir geçerli adres bile kullanılabilir.
+		oppGunReady = #saved > 0
+		return oppGunReady
+	end
+
+		local function applyOppGunValues()
+			if not oppGunReady then return end
+			local edits = {}
+			local speedAdd = ({[1] = 0.5, [2] = 1.0, [3] = 2.0})[oppSpeedMode] or 0
+
+			for _, item in ipairs(getOppGunItems()) do
+				local baseValue = oppGunOriginalValues[item.address]
+				local ammoValue = oppGunOriginalValues[item.address + 4]
+				local speedValue = oppGunOriginalValues[item.address - 196]
+				if baseValue ~= nil and ammoValue ~= nil and speedValue ~= nil and oppNoReload then
+					table.insert(edits, {address = item.address, flags = gg.TYPE_FLOAT, value = 99})
+				elseif baseValue ~= nil and ammoValue ~= nil and speedValue ~= nil then
+					table.insert(edits, {address = item.address, flags = gg.TYPE_FLOAT, value = baseValue})
+				end
+
+				if baseValue ~= nil and ammoValue ~= nil and speedValue ~= nil and oppAddAmmo then
+					table.insert(edits, {address = item.address + 4, flags = gg.TYPE_FLOAT, value = ammoValue + 6})
+				elseif baseValue ~= nil and ammoValue ~= nil and speedValue ~= nil then
+					table.insert(edits, {address = item.address + 4, flags = gg.TYPE_FLOAT, value = ammoValue})
+				end
+
+				if baseValue ~= nil and ammoValue ~= nil and speedValue ~= nil then
+					table.insert(edits, {
+						address = item.address - 196,
+						flags = gg.TYPE_FLOAT,
+						value = speedValue + speedAdd
+					})
+				end
+			end
+
+			if #edits > 0 then gg.setValues(edits) end
+		end
+
+		local function maintainOppGun()
+			if not oppGunReady then return end
+			-- 12 saniyede bir aynı pattern yeniden kontrol edilir. Mevcut saved
+			-- liste korunur ve yeni adresler duplicate oluşturmadan eklenir.
+			scanOppGunAddresses(true)
+			ensureOppGunAddresses()
+			applyOppGunValues()
+		end
+
+	local function openOppWeaponView()
+		-- viewWeb yerine API dokümanında tanımlanan viewPrompt kullanılıyor.
+		-- Böylece AGG sürümlerinde HTML ekranı boş kalsa bile kontroller görünür.
+		local function onOppChanged(values)
+			if not values then return end
+				oppNoReload = values[1] == true
+				oppAddAmmo = values[2] == true
+				oppSpeedMode = math.max(0, math.min(3, math.floor(tonumber(values[3]) or 0)))
+				oppState.noReload = oppNoReload
+				oppState.addAmmo = oppAddAmmo
+				oppState.speedMode = oppSpeedMode
+			applyOppGunValues()
+			local names = {[0] = "Original", [1] = "All Gun", [2] = "30% Gun", [3] = "Whisperer"}
+			gg.toast("No Reload: " .. (oppNoReload and "ON" or "OFF") ..
+				" | Add Ammo: " .. (oppAddAmmo and "ON" or "OFF") ..
+				" | Speed: " .. names[oppSpeedMode])
+		end
+
+		local view = gg.viewPrompt(
+			{"NO RELOAD", "ADD AMMO", "SPEED AMMO"},
+			{
+					oppState.noReload,
+					oppState.addAmmo,
+					{from = 0, to = 3, value = oppState.speedMode, size = 1, tickVisible = true}
+			},
+			{"checkbox", "checkbox", "slider"},
+			onOppChanged
+		)
+		window = gg.mainTabs("OPP 70% GUN", view, false, window)
+		if window then
+			window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+			window.setTitle("👑DEVOLPER AG👑")
+			window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		end
+	end
+
+		function openThirdTab()
+			-- mainAP, bu dosyanın diğer çalışan menülerinde kullanılan
+			-- viewList veri formatını uygular: {başlık, alt başlık, callback}.
+			local weaponButtons = {
+					{
+						"OPP 70% GUN",
+					"Scan weapon addresses and open the settings",
+				function()
+					-- Saved listede yeterli adres yoksa butona basıldığı anda taranır.
+					-- Adresler varsa tarama yapılmaz ve ayar tabı doğrudan açılır.
+					if ensureOppGunAddresses() then
+						openOppWeaponView()
+						end
+					end
+				},
+				{
+					"SPECTRA MODE",
+					"Scan addresses and open Spectra settings",
+						function()
+							prepareAndOpenSpectra()
+						end
+					}
+			}
+			for _, weapon in ipairs(specialWeapons) do
+				table.insert(weaponButtons, {
+					weapon[1],
+					"Check addresses and open weapon settings",
+					function()
+						openSpecialWeapon(weapon[1], weapon[2], weapon[3], weapon[4])
+					end
+				})
+			end
+			mainAP(weaponButtons, nil, "WEAPON")
+		end
+
+-- 4. Tab (OTHER)
+function openOtherTab()
+	local otherTable = {
+		{
+			"Extra Feature 1", 
+			function(isCheck)
+				if isCheck then gg.toast("Extra 1 ON") else gg.toast("Extra 1 OFF") end
+			end, 
+			false
+		}
+	}
+		local list = {}
+		for k, v in pairs(otherTable) do
+			local checked = persistentSwitchState[v[1]]
+			if checked == nil then checked = v[3] end
+			table.insert(list, {
+				["title"] = v[1],
+				["func"] = function(isCheck)
+					persistentSwitchState[v[1]] = isCheck == true
+					v[2](isCheck)
+				end,
+				["isCheck"] = checked,
+				["icon"] = "https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png"
+			})
+		end
+	local swit = gg.viewSwitch(list)
+	window = gg.mainTabs("OTHER", swit, false, window)
+	if window then
+		window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		window.setTitle("👑DEVOLPER AG👑")
+		window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+	end
+end
+
+-- 5. Tab (ABOUT)
+function openAboutTab()
+	local view = gg.viewText("------{?AZEGAMER MOD MENU:#FFFFFFFF:1.5}------\n\nDeveloper: AzeGamer\nTelegram & YouTube: AzeGamer\nStatus: Active\nVersion: 1.0.0")
+	window = gg.mainTabs("ABOUT", view, false, window)
+	if window then
+		window.setIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+		window.setTitle("👑DEVOLPER AG👑")
+		window.setMinIcon("https://raw.githubusercontent.com/AzeGamer1/-aze_gamer-.github.io./refs/heads/main/ag.png")
+	end
+end
+
+	function tol()
+		gg.sleep(1000)
+		gg.toast("Refreshed")
+	end
+
+	openMainTab()
+
+		-- OPP aktif durumlarını menü dışında da koruyan hafif bakım döngüsü.
+		while true do
+			if gg.isVisible(true) then
+				gg.setVisible(false)
+				openMainTab()
+			end
+			if oppGunReady and os.time() - oppLastMaintenance >= 12 then
+				oppLastMaintenance = os.time()
+				maintainOppGun()
+			end
+			gg.sleep(2)
+		end
